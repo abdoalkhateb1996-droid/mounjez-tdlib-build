@@ -1,0 +1,76 @@
+name: TDLib arm64 (official source)
+
+# Builds TDLib for Android arm64 from tdlib/td itself. Nothing here comes from a third party:
+# the library is compiled in this workflow, from a pinned tag of the official repository, with the
+# project's own example/android scripts.
+#
+# What it produces, and where it goes in the app:
+#   tdlib/libs/arm64-v8a/libtdjni.so  ->  app/src/main/jniLibs/arm64-v8a/libtdjni.so
+#   tdlib/java/org/drinkless/tdlib/Client.java, TdApi.java -> app/src/main/java/org/drinkless/tdlib/
+#
+# Run it by hand from the Actions tab (workflow_dispatch). It is not run on every push: it takes a
+# long time and its output only changes when we choose a new TDLib version.
+
+on:
+  workflow_dispatch:
+    inputs:
+      tdlib_ref:
+        description: "TDLib tag or commit to build (default: v1.8.72)"
+        required: false
+        default: "v1.8.72"
+
+jobs:
+  build-arm64:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 240
+    steps:
+      - name: Check out the official TDLib source
+        uses: actions/checkout@v4
+        with:
+          repository: tdlib/td
+          ref: ${{ inputs.tdlib_ref }}
+          path: tdlib
+
+      - name: Java 17 (the scripts run javadoc)
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Build tools the TDLib scripts require
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y gperf php-cli cmake ninja-build zlib1g-dev
+
+      - name: Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: NDK and the SDK pieces the scripts read
+        run: |
+          yes | sdkmanager --licenses > /dev/null || true
+          sdkmanager "ndk;23.2.8568313" "platforms;android-34" "cmake;3.22.1"
+
+      - name: Build OpenSSL for Android
+        working-directory: tdlib/example/android
+        run: ./build-openssl.sh "$ANDROID_SDK_ROOT" "23.2.8568313" third-party/openssl
+
+      - name: Build TDLib for arm64-v8a (Java interface, API 24)
+        working-directory: tdlib/example/android
+        # c++_static so the app does not have to ship libc++_shared.so as well.
+        run: ./build-tdlib.sh "$ANDROID_SDK_ROOT" "23.2.8568313" third-party/openssl c++_static Java 24 "arm64-v8a"
+
+      - name: Record what came out
+        working-directory: tdlib/example/android
+        run: |
+          ls -la tdlib/libs/arm64-v8a
+          sha256sum tdlib/libs/arm64-v8a/*.so
+          ls -la tdlib/java/org/drinkless/tdlib
+
+      - name: Upload the library and the Java bindings
+        uses: actions/upload-artifact@v4
+        with:
+          name: tdlib-arm64-${{ inputs.tdlib_ref }}
+          path: |
+            tdlib/example/android/tdlib/libs/arm64-v8a/*.so
+            tdlib/example/android/tdlib/java/org/drinkless/tdlib/*.java
+          if-no-files-found: error
